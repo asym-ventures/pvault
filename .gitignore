@@ -1,0 +1,14 @@
+# Python cache
+__pycache__/
+
+# Security
+*.enc
+*.keyfile
+*.key
+*.sock
+*.tmp
+todo*.txt
+/target
+
+keys/*
+!keys/*.pub
