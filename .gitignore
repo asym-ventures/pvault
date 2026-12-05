@@ -12,3 +12,6 @@ todo*.txt
 
 keys/*
 !keys/*.pub
+
+# Editor swap files
+*.swp
