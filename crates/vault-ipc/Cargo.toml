@@ -1,0 +1,8 @@
+[package]
+name = "vault-ipc"
+version = "0.1.0"
+edition = "2021"
+description = "Length-bounded Unix socket framing and zeroized request/response DTOs shared by pvaultd and pvault-ui"
+
+[dependencies]
+zeroize = { version = "1.8", features = ["derive"] } # Secret-bearing DTO fields and frame buffers wipe themselves on drop; already in the workspace via vault-crypto
