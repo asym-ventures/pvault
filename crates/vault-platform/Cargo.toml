@@ -1,0 +1,8 @@
+[package]
+name = "vault-platform"
+version = "0.1.0"
+edition = "2021"
+description = "Linux host hooks for pvault: RAM pre-flight guard, suspend-aware clock, socket peer credentials, runtime directory and keyfile mount check"
+
+[dependencies]
+libc = "0.2" # clock_gettime(CLOCK_BOOTTIME), getsockopt(SO_PEERCRED), fstatfs and geteuid/getegid; already in the workspace via vault-crypto
