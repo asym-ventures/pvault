@@ -1,5 +1,5 @@
 ### Github Issue
-* **Closes:** #<issue_number>
+* Closes #<issue_number>
 * **Tracking / Parent:** #<parent_issue_number> <!-- Omit if standalone -->
 * **Envelope ID:** `ENV-<NN>`
 
