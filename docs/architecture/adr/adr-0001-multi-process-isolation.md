@@ -15,7 +15,7 @@ We enforce a strict physical process boundary between presentation and cryptogra
 ### 1. `pvaultd` (Security Daemon)
 - Holds the Vault Master Key (VMK) and decrypted records in memory pinned via `mlock()` to prevent paging to disk.
 - Executes memory-hard key derivation (Argon2id) and authenticated encryption (XChaCha20-Poly1305).
-- Enforces an authoritative 300-second monotonic inactivity watchdog.
+- Enforces an authoritative 300-second inactivity watchdog on `CLOCK_BOOTTIME`, which keeps counting while the host is suspended (Threat Model Scenario 7). `CLOCK_MONOTONIC`, and with it Rust's `Instant`, stops during suspend on Linux, so it is never used, not even as a fallback. If `CLOCK_BOOTTIME` cannot be read (kernels before 2.6.39), `pvaultd` refuses to unlock. A read that fails later in a session counts as the limit reached, so the vault locks.
 - Manages local filesystem storage and crash-resilient atomic commits.
 - Completely headless: zero GUI, terminal-drawing, or webview dependencies.
 
@@ -32,3 +32,6 @@ We enforce a strict physical process boundary between presentation and cryptogra
 ## Revision History
 ### 0.1.0 - 2026-10-18
 Extracted into standalone ADR from System Architecture.
+
+### 0.2.0 - 2026-12-06
+The inactivity watchdog runs on `CLOCK_BOOTTIME` only. `CLOCK_MONOTONIC` is excluded because it stops during suspend, and the watchdog fails closed when the clock is unavailable or unreadable. The Threat Model allowed either clock for Scenario 7.

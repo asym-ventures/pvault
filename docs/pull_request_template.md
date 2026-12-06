@@ -12,9 +12,12 @@
 * **AC-2:** <constraint/invariant preserved>
 
 ### Verification & Evidence
-<!-- Report only commnands and automated/manual checks actually ran after final edit -->
-* Check: <exact command & result>
-* Test / Acceptance:  (`ACC-*`) `<Exact cargo test / E2E harness result>`
+<!-- Report only commands and checks actually run after the final edit.
+     One line per command: exact command → result (e.g. `cargo test -p <crate>` → 28 passed, 0 failed).
+     No raw test listings or full logs: CI shows them. Paste output only when it is evidence
+     the result line can't carry (e.g. a short syscall trace), trimmed to the relevant lines. -->
+* Check: `<exact command>` → <result>
+* Test / Acceptance (`ACC-*`): `<exact command>` → <passed/failed counts>
 
 ### Risks and Rollback
 * Scope contained cleanly to `<crate/app/area>` against `main`
