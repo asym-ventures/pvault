@@ -1,0 +1,18 @@
+[package]
+name = "vault-crypto"
+version = "0.1.0"
+edition = "2021" # Proven
+description = "Cryptographic primitives, key derivation tooling and secure memory for pvault"
+
+[dependencies]
+zeroize = { version = "1.8", features = ["derive"] } # To overwrite allocated mem. with zeroes at the end of lifecycle
+argon2 = { version = "0.5", default-features = false, features = ["zeroize"] } # KDF: with default features excluded to reduce attack surface, zeroize wipes internal hash state and makes the memory-hard matrix wipeable
+chacha20poly1305 = { version = "0.10", default-features = false } # AEAD cipher for vault.enc crypt-operations: utilizes Argon2 produced key, in-place API only
+poly1305 = { version = "0.8", default-features = false, features = ["zeroize"] } # Not used directly: enables wiping of the MAC state inside chacha20poly1305
+getrandom = "0.2" # OS CSPRNG (getrandom syscall) for salts and nonces
+libc = "0.2" # mlock/munlock syscall bindings for pinned secret memory
+
+[dev-dependencies]
+hex = "0.4"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
