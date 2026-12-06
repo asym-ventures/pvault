@@ -1,0 +1,15 @@
+[package]
+name = "vault-storage"
+version = "0.1.0"
+edition = "2021"
+description = "Directory flock and crash-resilient atomic write-replace storage of the encrypted vault file for pvault"
+
+[features]
+# Test-only hooks before every save step (fault::set_hook); never enable outside tests
+fault-injection = []
+
+[dependencies]
+libc = "0.2" # flock(2) and the O_NOFOLLOW/O_NONBLOCK/O_DIRECTORY open flags; already in the workspace via vault-crypto
+
+[dev-dependencies]
+vault-storage = { path = ".", features = ["fault-injection"] } # Integration tests drive the fault hooks
