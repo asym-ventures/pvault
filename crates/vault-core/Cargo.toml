@@ -1,0 +1,16 @@
+[package]
+name = "vault-core"
+version = "0.1.0"
+edition = "2021"
+description = "Five-state vault session machine, suspend-aware inactivity watchdog and record CRUD over the encrypted vault for pvaultd"
+
+[dependencies]
+vault-crypto = { path = "../vault-crypto" } # Argon2id derivation into a pinned MasterKey; passphrase, keyfile and salt types
+vault-format = { path = "../vault-format" } # Envelope parse/open/seal with the revision counter, and the VaultContainer record model
+vault-storage = { path = "../vault-storage" } # Locked vault directory: bounded loads and the ADR-0006 atomic save cycle
+vault-platform = { path = "../vault-platform" } # RAM pre-flight guard and the CLOCK_BOOTTIME elapsed timer behind the watchdog
+vault-ipc = { path = "../vault-ipc" } # Request/response DTOs and ErrorKind only: no framing or socket code is called here
+zeroize = "1.8" # Revealed values and moved record strings stay Zeroizing; already in the workspace via vault-crypto
+
+[dev-dependencies]
+vault-storage = { path = "../vault-storage", features = ["fault-injection"] } # Commit tests fail chosen save steps through the fault hooks
