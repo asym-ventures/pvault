@@ -2,7 +2,7 @@
 resolver = "2"
 members = [
     "crates/vault-crypto",
-    #"crates/vault-format",
+    "crates/vault-format",
     #"crates/vault-storage",
     #"crates/vault-platform",
     #"crates/vault-ipc",

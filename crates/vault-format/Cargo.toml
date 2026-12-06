@@ -1,0 +1,9 @@
+[package]
+name = "vault-format"
+version = "0.1.0"
+edition = "2021"
+description = "PVAULT v1 envelope header, bounds checking and canonical record serialization for pvault"
+
+[dependencies]
+vault-crypto = { path = "../vault-crypto" } # AEAD seal/open with the header as AAD, KDF bounds, salt/nonce types
+zeroize = { version = "1.8", features = ["derive"] } # Record fields wipe themselves on drop; derive wipes whole records
