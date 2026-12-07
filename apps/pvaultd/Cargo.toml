@@ -1,0 +1,17 @@
+[package]
+name = "pvaultd"
+version = "0.1.0"
+edition = "2021"
+description = "Headless pvault security daemon: single-client Unix socket with SO_PEERCRED checks, EOF kill-switch and process hardening"
+
+[dependencies]
+vault-core = { path = "../../crates/vault-core" } # The vault session: unlock/create, record CRUD, lock and the 300 s watchdog
+vault-ipc = { path = "../../crates/vault-ipc" } # Frame reading/writing and the request/response DTOs served on the socket
+vault-platform = { path = "../../crates/vault-platform" } # BootClock, /proc/meminfo, SO_PEERCRED checks, the runtime directory and the keyfile mount check
+vault-storage = { path = "../../crates/vault-storage" } # Opens and flocks the vault directory handed to the session
+vault-crypto = { path = "../../crates/vault-crypto" } # Pinned SecretBytes/Keyfile for unlock input and KdfParams for new vaults
+libc = "0.2" # prctl, setrlimit, mlockall, umask, flock, signalfd and poll; already in the workspace via vault-crypto
+zeroize = "1.8" # Wipes the passphrase string and stray keyfile bytes; already in the workspace via vault-crypto
+
+[dev-dependencies]
+vault-storage = { path = "../../crates/vault-storage", features = ["fault-injection"] } # Commit tests fail a save step to check the SaveFailed mapping
