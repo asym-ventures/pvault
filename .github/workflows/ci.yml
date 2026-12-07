@@ -7,19 +7,79 @@ on:
     branches: ["main"]
 
 jobs:
-  check:
-    name: Lint and fomat
+  lint-and-format:
+    name: Lint and format
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
-      - name: Rust validation flow
-        if: ${{ hashFiles('crates/*/Cargo.toml', 'apps/*/Cargo.toml') != '' }}
-        run: |
-          cargo fmt --all --check
-          cargo clippy --workspace --all-targets -- -D warnings
-          cargo test --workspace
-          cargo build --workspace
+      - name: Check formatting
+        run: cargo fmt --all --check
+      - name: Run Clippy across workspace
+        run: cargo clippy --workspace --all-targets -- -D warnings
 
+  dependency-gates:
+    name: ADR-0003 & offline boundary gates
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Prefetch locked crates
+        run: cargo fetch --locked
+      - name: Verify dependency & source isolation
+        run: |
+          cargo test --locked --offline -p vault-core --test dependency_tests
+          cargo test --locked --offline -p pvaultd --test dependency_tests
+          cargo test --locked --offline -p pvault-ui --test dependency_tests
+      - name: Verify pvault-ui tree excludes key-holding crates
+        run: |
+          ! cargo tree --offline -p pvault-ui --edges all | grep -E 'vault-(core|crypto|format|storage)'
+
+  workspace-tests:
+    name: Workspace unit & integration tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install strace for network syscall verification
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends strace
+      - name: Run crate & app tests
+        run: cargo test --workspace --locked --exclude pvault-e2e
+
+  e2e-acceptance:
+    name: V1.0 acceptance suite (ACC-NET-01..ACC-RAM-01)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install strace for syscall auditing
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends strace
+      - name: Build pvaultd and pvault-ui binaries
+        run: cargo build --locked -p pvaultd -p pvault-ui --bins
+      - name: Run V1.0 E2E acceptance suite
+        env:
+          PVAULT_REQUIRE_STRACE: "1"
+        run: cargo test --locked -p pvault-e2e
+
+  release-portability:
+    name: Release build & portability gate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build release binaries
+        run: cargo build --release --locked -p pvaultd -p pvault-ui --bins
+      - name: Verify release binary CLI & shared library hygiene
+        run: |
+          ./target/release/pvaultd --help >/dev/null
+          ./target/release/pvault-ui --help >/dev/null
+          for bin in ./target/release/pvaultd ./target/release/pvault-ui; do
+            ldd "$bin"
+            ! ldd "$bin" | grep -E 'libX11|libwayland|libgtk|libQt|libssl|libcrypto|libcurl|libpython'
+          done
