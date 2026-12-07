@@ -6,7 +6,7 @@ members = [
     "crates/vault-storage",
     "crates/vault-platform",
     "crates/vault-ipc",
-    #"crates/vault-core",
+    "crates/vault-core",
     #"apps/pvaultd",
     #"apps/pvault-ui",
 ]
