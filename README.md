@@ -8,10 +8,9 @@
 `pvault` is an offline-first, tamper-resistant vault designed for securely storing and managing sensitive credentials and keys.
 
 ## Status
-[![Status](https://img.shields.io/badge/status-active--development-orange.svg)](#status)
+[![Status](https://img.shields.io/badge/status-dev--done-brightgreen.svg)](#status)
 
-> [!WARNING]
-> **Active MVP Development:** This project is in active pre-1.0 development. APIs, storage schemas, and interfaces are subject to change.
+> **V1-MVP Developed:** This project has reached v1.0 development state. Designed main features have been developed.
 
 ---
 
