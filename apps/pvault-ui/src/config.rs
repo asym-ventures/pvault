@@ -20,7 +20,9 @@ Options:
   -h, --help               Show this help
 
 Keys: Tab next field, Enter unlock or show/hide, arrows select, type to filter,
-Ctrl+L lock, Ctrl+Q quit.
+Ctrl+Y copy (cleared after 15 s), Ctrl+E edit, Ctrl+N new, Ctrl+L lock, Ctrl+Q quit.
+In Edit: Ctrl+S save, Esc cancel, Ctrl+R show/hide, Ctrl+D twice delete,
+Ctrl+A add an item-set entry.
 ";
 
 /// What the command line asks for

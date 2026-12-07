@@ -25,7 +25,45 @@ impl fmt::Display for HardeningStep {
     }
 }
 
-/// Errors that stop the UI or end its connection to pvaultd
+/// Why a clipboard action failed; none of them ends the session (`FR-CLIP-001`)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClipboardFailure {
+    /// Neither a Wayland display nor a local X display is set. A remote X display is never
+    /// used, since reaching it would open a network connection (`SEC-OFFLINE-001`)
+    NoDisplay,
+
+    /// The display has no clipboard tool on `PATH`: wl-copy and wl-paste, or xclip
+    NoTool,
+
+    /// The clipboard tool could not be started or failed
+    ToolFailed,
+
+    /// The clipboard tool did not answer in time, so it was stopped
+    ToolTimeout,
+
+    /// The clipboard did not take the value
+    NotTaken,
+
+    /// The timer that purges the clipboard cannot run, because the clock cannot be read, so
+    /// nothing was copied
+    NoClock,
+}
+
+impl fmt::Display for ClipboardFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let reason = match self {
+            ClipboardFailure::NoDisplay => "no local display clipboard is available",
+            ClipboardFailure::NoTool => "install wl-clipboard or xclip to copy",
+            ClipboardFailure::ToolFailed => "the clipboard tool failed",
+            ClipboardFailure::ToolTimeout => "the clipboard tool did not answer in time",
+            ClipboardFailure::NotTaken => "the clipboard did not take the value",
+            ClipboardFailure::NoClock => "the clock that clears the clipboard cannot be read",
+        };
+        f.write_str(reason)
+    }
+}
+
+/// Errors that stop the UI or end its connection to pvaultd, or make a clipboard action fail
 ///
 /// No variant carries a passphrase, keyfile path, record or command-line value: wrapped errors
 /// hold fixed reasons and OS error codes only, and the daemon line in
@@ -85,6 +123,9 @@ pub enum UiError {
 
     /// A shutdown signal arrived while waiting for the daemon
     Interrupted,
+
+    /// Copying to, reading or clearing the clipboard failed; the session goes on
+    Clipboard(ClipboardFailure),
 }
 
 impl fmt::Display for UiError {
@@ -132,6 +173,7 @@ impl fmt::Display for UiError {
                 write!(f, "Ui-error: The vault service gave an answer that does not fit")
             }
             UiError::Interrupted => write!(f, "Ui-error: Stopped by a signal"),
+            UiError::Clipboard(reason) => write!(f, "Ui-error: Clipboard: {reason}"),
         }
     }
 }
@@ -154,7 +196,8 @@ impl Error for UiError {
             | UiError::Disconnected
             | UiError::Timeout
             | UiError::UnexpectedResponse
-            | UiError::Interrupted => None,
+            | UiError::Interrupted
+            | UiError::Clipboard(_) => None,
         }
     }
 }

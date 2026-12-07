@@ -63,6 +63,9 @@ enum Wait<'a> {
     /// As long as key derivation takes, but a readable `interrupt` (the signal descriptor)
     /// gives up at once
     Derivation { interrupt: Option<BorrowedFd<'a>> },
+
+    /// Up to [`RESPONSE_TIMEOUT`], but a readable `interrupt` gives up at once
+    Interruptible { interrupt: Option<BorrowedFd<'a>> },
 }
 
 /// How to start pvaultd for this UI
@@ -306,6 +309,19 @@ impl Connection {
         self.exchange(request, Wait::Derivation { interrupt })
     }
 
+    /// Sends a commit and waits for it, at most [`RESPONSE_TIMEOUT`]
+    ///
+    /// Gives up with [`UiError::Interrupted`] as soon as `interrupt`, the signal descriptor,
+    /// becomes readable. The daemon still finishes the commit, which is atomic (ADR-0006), then
+    /// finds the connection closed, and locks and exits
+    pub fn call_interruptible(
+        &mut self,
+        request: &Request,
+        interrupt: Option<BorrowedFd<'_>>,
+    ) -> Result<Response, UiError> {
+        self.exchange(request, Wait::Interruptible { interrupt })
+    }
+
     /// PID of the daemon this UI started, if it did
     pub fn daemon_pid(&self) -> Option<u32> {
         self.daemon.as_ref().map(|daemon| daemon.child.id())
@@ -329,6 +345,7 @@ impl Connection {
         let (timeout, interrupt) = match wait {
             Wait::Bounded => (Some(RESPONSE_TIMEOUT), None),
             Wait::Derivation { interrupt } => (None, interrupt),
+            Wait::Interruptible { interrupt } => (Some(RESPONSE_TIMEOUT), interrupt),
         };
         let [answered, interrupted] =
             sys::poll_readable([Some(self.stream.as_fd()), interrupt], timeout)

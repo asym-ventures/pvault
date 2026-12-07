@@ -51,7 +51,10 @@ fn every_key_while_unlocked_is_activity() {
         Key::Backspace,
         Key::Esc,
         Key::Other,
-        Key::Ctrl('e'),
+        Key::Ctrl('d'),
+        Key::Ctrl('s'),
+        Key::Ctrl('r'),
+        Key::Ctrl('a'),
     ];
     for key in keys {
         h.daemon.state().idle_seconds = 42;
@@ -72,6 +75,14 @@ fn every_key_while_unlocked_is_activity() {
     );
     assert_eq!(h.view().countdown(), Some(IDLE_LIMIT_SECS));
     h.press(Key::Enter);
+    assert_eq!(h.requests(), ["Activity"]);
+
+    // Opening Edit mode counts on its own; escaping a clean draft is plain activity
+    h.daemon.state().idle_seconds = 42;
+    h.press(Key::Ctrl('e'));
+    assert_eq!(h.requests(), ["GetRecord { id: 1 }", "IdleRemaining"]);
+    assert_eq!(h.view().countdown(), Some(IDLE_LIMIT_SECS));
+    h.press(Key::Esc);
     assert_eq!(h.requests(), ["Activity"]);
 }
 

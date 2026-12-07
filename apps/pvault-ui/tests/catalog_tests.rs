@@ -213,6 +213,16 @@ fn nothing_that_changes_the_vault_is_ever_sent() {
         h.press(key);
         h.app.tick();
     }
+    // Edit keys on a populated catalog refuse with ReadOnly and send nothing mutating
+    for edit_key in [
+        Key::Ctrl('d'),
+        Key::Ctrl('s'),
+        Key::Ctrl('r'),
+        Key::Ctrl('a'),
+    ] {
+        h.press(edit_key);
+        assert_eq!(h.view().notice(), Some(Notice::ReadOnly));
+    }
     h.press(Key::Ctrl('l'));
     h.unlock();
     let allowed = [

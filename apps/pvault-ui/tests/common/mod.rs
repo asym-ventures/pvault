@@ -21,14 +21,15 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use pvault_ui::app::App;
 use pvault_ui::render::render;
 use pvault_ui::{
-    CatalogView, Connect, Connection, Flow, Frame, Key, Launcher, LockScreen, Screen, UiError,
+    AppClock, CatalogView, Clipboard, ClipboardFailure, Connect, Connection, Flow, Frame, Key,
+    Launcher, LockScreen, Screen, UiError,
 };
 use vault_ipc::{
     read_message, write_message, CatalogEntry, Credentials, ErrorKind, HashAlgorithm, Hashes,
     ItemSet, MemoryState, Notes, RecordContent, RecordPayload, RecordSummary, Request, Response,
     SecretField, SecretTag, Secrets, StatusReport, VaultState, SOCKET_FILE_NAME,
 };
-use vault_platform::RUNTIME_DIR_NAME;
+use vault_platform::{Clock, RUNTIME_DIR_NAME};
 use zeroize::Zeroizing;
 
 /// Every string in the sample records contains this, titles included, so freed memory and log
@@ -309,11 +310,161 @@ pub fn many_samples(count: usize) -> Vec<Sample> {
         .collect()
 }
 
+/// One stored record in the fake daemon
+pub struct StoredRecord {
+    pub id: u64,
+    pub content: RecordContent,
+}
+
+impl StoredRecord {
+    pub fn entry(&self) -> CatalogEntry {
+        let summary = match &self.content.payload {
+            RecordPayload::Credentials(record) => RecordSummary::Credentials {
+                service: Zeroizing::new(record.service.as_str().to_owned()),
+                username: Zeroizing::new(record.username.as_str().to_owned()),
+                url: record
+                    .url
+                    .as_ref()
+                    .map(|url| Zeroizing::new(url.as_str().to_owned())),
+                has_notes: record.notes.is_some(),
+            },
+            RecordPayload::Secrets(record) => RecordSummary::Secrets {
+                identifier: Zeroizing::new(record.identifier.as_str().to_owned()),
+                tag: record.tag,
+            },
+            RecordPayload::Hashes(record) => RecordSummary::Hashes {
+                target_name: Zeroizing::new(record.target_name.as_str().to_owned()),
+                algorithm: clone_algorithm(&record.algorithm),
+                has_salt: record.salt.is_some(),
+            },
+            RecordPayload::Notes(_) => RecordSummary::Notes,
+            RecordPayload::ItemSet(record) => RecordSummary::ItemSet {
+                service: Zeroizing::new(record.service.as_str().to_owned()),
+                url: record
+                    .url
+                    .as_ref()
+                    .map(|url| Zeroizing::new(url.as_str().to_owned())),
+                has_notes: record.notes.is_some(),
+                keys: record.set.keys().copied().collect(),
+            },
+        };
+        CatalogEntry {
+            id: self.id,
+            title: Zeroizing::new(self.content.title.as_str().to_owned()),
+            created_at: 1_700_000_000,
+            updated_at: 1_700_000_000,
+            summary,
+        }
+    }
+
+    pub fn field(&self, field: SecretField) -> Option<Zeroizing<String>> {
+        let value = match (&self.content.payload, field) {
+            (RecordPayload::Credentials(record), SecretField::Password) => {
+                Some(record.password.as_str())
+            }
+            (RecordPayload::Credentials(record), SecretField::Notes) => {
+                record.notes.as_deref().map(String::as_str)
+            }
+            (RecordPayload::Secrets(record), SecretField::SecretValue) => {
+                Some(record.secret_value.as_str())
+            }
+            (RecordPayload::Hashes(record), SecretField::HashValue) => {
+                Some(record.hash_value.as_str())
+            }
+            (RecordPayload::Hashes(record), SecretField::Salt) => {
+                record.salt.as_deref().map(String::as_str)
+            }
+            (RecordPayload::Notes(record), SecretField::Content) => Some(record.content.as_str()),
+            (RecordPayload::ItemSet(record), SecretField::Notes) => {
+                record.notes.as_deref().map(String::as_str)
+            }
+            (RecordPayload::ItemSet(record), SecretField::Entry(key)) => {
+                record.set.get(&key).map(|value| value.as_str())
+            }
+            _ => None,
+        }?;
+        Some(Zeroizing::new(value.to_owned()))
+    }
+}
+
+fn clone_algorithm(algorithm: &HashAlgorithm) -> HashAlgorithm {
+    match algorithm {
+        HashAlgorithm::Md5 => HashAlgorithm::Md5,
+        HashAlgorithm::Sha1 => HashAlgorithm::Sha1,
+        HashAlgorithm::Sha256 => HashAlgorithm::Sha256,
+        HashAlgorithm::Sha384 => HashAlgorithm::Sha384,
+        HashAlgorithm::Sha512 => HashAlgorithm::Sha512,
+        HashAlgorithm::Sha3_256 => HashAlgorithm::Sha3_256,
+        HashAlgorithm::Sha3_512 => HashAlgorithm::Sha3_512,
+        HashAlgorithm::Blake2b => HashAlgorithm::Blake2b,
+        HashAlgorithm::Blake3 => HashAlgorithm::Blake3,
+        HashAlgorithm::Other(name) => {
+            HashAlgorithm::Other(Zeroizing::new(name.as_str().to_owned()))
+        }
+    }
+}
+
+pub fn clone_content(content: &RecordContent) -> RecordContent {
+    let payload = match &content.payload {
+        RecordPayload::Credentials(record) => RecordPayload::Credentials(Credentials {
+            service: Zeroizing::new(record.service.as_str().to_owned()),
+            username: Zeroizing::new(record.username.as_str().to_owned()),
+            password: Zeroizing::new(record.password.as_str().to_owned()),
+            url: record
+                .url
+                .as_ref()
+                .map(|url| Zeroizing::new(url.as_str().to_owned())),
+            notes: record
+                .notes
+                .as_ref()
+                .map(|notes| Zeroizing::new(notes.as_str().to_owned())),
+        }),
+        RecordPayload::Secrets(record) => RecordPayload::Secrets(Secrets {
+            identifier: Zeroizing::new(record.identifier.as_str().to_owned()),
+            secret_value: Zeroizing::new(record.secret_value.as_str().to_owned()),
+            tag: record.tag,
+        }),
+        RecordPayload::Hashes(record) => RecordPayload::Hashes(Hashes {
+            target_name: Zeroizing::new(record.target_name.as_str().to_owned()),
+            hash_value: Zeroizing::new(record.hash_value.as_str().to_owned()),
+            algorithm: clone_algorithm(&record.algorithm),
+            salt: record
+                .salt
+                .as_ref()
+                .map(|salt| Zeroizing::new(salt.as_str().to_owned())),
+        }),
+        RecordPayload::Notes(record) => RecordPayload::Notes(Notes {
+            content: Zeroizing::new(record.content.as_str().to_owned()),
+        }),
+        RecordPayload::ItemSet(record) => RecordPayload::ItemSet(ItemSet {
+            service: Zeroizing::new(record.service.as_str().to_owned()),
+            url: record
+                .url
+                .as_ref()
+                .map(|url| Zeroizing::new(url.as_str().to_owned())),
+            notes: record
+                .notes
+                .as_ref()
+                .map(|notes| Zeroizing::new(notes.as_str().to_owned())),
+            set: record
+                .set
+                .iter()
+                .map(|(k, v)| (*k, Zeroizing::new(v.as_str().to_owned())))
+                .collect(),
+        }),
+    };
+    RecordContent {
+        title: Zeroizing::new(content.title.as_str().to_owned()),
+        payload,
+    }
+}
+
 /// What the fake daemon holds and has seen
 pub struct FakeState {
     pub vault: VaultState,
     pub memory: MemoryState,
-    pub records: Vec<Sample>,
+    pub records: Vec<StoredRecord>,
+    pub next_id: u64,
     pub passphrase: Zeroizing<String>,
     pub keyfile: Option<PathBuf>,
     pub idle_seconds: u32,
@@ -325,6 +476,10 @@ pub struct FakeState {
     pub last_keyfile: Option<PathBuf>,
     /// How long an unlock takes, as key derivation would
     pub unlock_delay: Duration,
+    /// Next mutating commit fails with this error
+    pub fail_next_commit: Option<ErrorKind>,
+    /// If true with `fail_next_commit`, applies the change before returning the error
+    pub commit_before_fail: bool,
 }
 
 impl FakeState {
@@ -333,11 +488,21 @@ impl FakeState {
         Self::with_records(samples())
     }
 
-    pub fn with_records(records: Vec<Sample>) -> Self {
+    pub fn with_records(samples: Vec<Sample>) -> Self {
+        let records: Vec<StoredRecord> = samples
+            .into_iter()
+            .zip(1..)
+            .map(|(sample, id)| StoredRecord {
+                id,
+                content: sample.content(),
+            })
+            .collect();
+        let next_id = records.len() as u64 + 1;
         Self {
             vault: VaultState::Locked,
             memory: MemoryState::Sufficient,
             records,
+            next_id,
             passphrase: zs(PASSPHRASE),
             keyfile: None,
             idle_seconds: IDLE_LIMIT_SECS,
@@ -345,6 +510,8 @@ impl FakeState {
             requests: Vec::new(),
             last_keyfile: None,
             unlock_delay: Duration::ZERO,
+            fail_next_commit: None,
+            commit_before_fail: false,
         }
     }
 
@@ -409,24 +576,80 @@ impl FakeState {
                 self.open()
             }
             _ if !unlocked => Response::Error(ErrorKind::VaultLocked),
-            Request::ListCatalog => Response::Catalog(
-                self.records
-                    .iter()
-                    .zip(1..)
-                    .map(|(sample, id)| sample.entry(id))
-                    .collect(),
-            ),
-            Request::RevealField { id, field } => usize::try_from(id)
-                .ok()
-                .and_then(|id| self.records.get(id.checked_sub(1)?))
-                .and_then(|sample| sample.field(field))
-                .map_or(Response::Error(ErrorKind::NotFound), |value| {
-                    Response::FieldValue(zs(value))
+            Request::ListCatalog => {
+                Response::Catalog(self.records.iter().map(StoredRecord::entry).collect())
+            }
+            Request::RevealField { id, field } | Request::CopyField { id, field } => self
+                .records
+                .iter()
+                .find(|record| record.id == id)
+                .and_then(|record| record.field(field))
+                .map_or(Response::Error(ErrorKind::NotFound), Response::FieldValue),
+            Request::GetRecord { id } => self
+                .records
+                .iter()
+                .find(|record| record.id == id)
+                .map_or(Response::Error(ErrorKind::NotFound), |record| {
+                    Response::Record(clone_content(&record.content))
                 }),
+            Request::CreateRecord(content) => {
+                let fail = self.fail_next_commit.take();
+                let commit_anyway = std::mem::take(&mut self.commit_before_fail);
+                match fail {
+                    None => {
+                        let id = self.next_id;
+                        self.next_id += 1;
+                        self.records.push(StoredRecord { id, content });
+                        Response::RecordCreated { id }
+                    }
+                    Some(err) if commit_anyway => {
+                        let id = self.next_id;
+                        self.next_id += 1;
+                        self.records.push(StoredRecord { id, content });
+                        Response::Error(err)
+                    }
+                    Some(err) => Response::Error(err),
+                }
+            }
+            Request::UpdateRecord { id, content } => {
+                let fail = self.fail_next_commit.take();
+                let commit_anyway = std::mem::take(&mut self.commit_before_fail);
+                if let Some(err) = fail {
+                    if commit_anyway {
+                        if let Some(record) = self.records.iter_mut().find(|r| r.id == id) {
+                            record.content = content;
+                        }
+                    }
+                    return Response::Error(err);
+                }
+                match self.records.iter_mut().find(|record| record.id == id) {
+                    Some(record) => {
+                        record.content = content;
+                        Response::Done
+                    }
+                    None => Response::Error(ErrorKind::NotFound),
+                }
+            }
+            Request::DeleteRecord { id } => {
+                let fail = self.fail_next_commit.take();
+                let commit_anyway = std::mem::take(&mut self.commit_before_fail);
+                if let Some(err) = fail {
+                    if commit_anyway {
+                        self.records.retain(|record| record.id != id);
+                    }
+                    return Response::Error(err);
+                }
+                let before = self.records.len();
+                self.records.retain(|record| record.id != id);
+                if self.records.len() < before {
+                    Response::Done
+                } else {
+                    Response::Error(ErrorKind::NotFound)
+                }
+            }
             Request::IdleRemaining | Request::Activity => Response::IdleRemaining {
                 seconds: self.idle_seconds,
             },
-            _ => Response::Error(ErrorKind::InvalidRequest),
         }
     }
 
@@ -517,6 +740,131 @@ fn serve(mut stream: UnixStream, state: &Mutex<FakeState>) {
     }
 }
 
+/// Controllable clock for testing clipboard lifetimes and armed windows
+#[derive(Clone)]
+pub struct FakeClock {
+    now: Arc<Mutex<Result<Duration, io::ErrorKind>>>,
+}
+
+impl FakeClock {
+    pub fn new(start: Duration) -> Self {
+        Self {
+            now: Arc::new(Mutex::new(Ok(start))),
+        }
+    }
+
+    pub fn unreadable() -> Self {
+        Self {
+            now: Arc::new(Mutex::new(Err(io::ErrorKind::Unsupported))),
+        }
+    }
+
+    pub fn advance(&self, delta: Duration) {
+        let mut guard = self.now.lock().unwrap();
+        if let Ok(now) = &mut *guard {
+            *now += delta;
+        }
+    }
+
+    pub fn set_unreadable(&self) {
+        *self.now.lock().unwrap() = Err(io::ErrorKind::Unsupported);
+    }
+
+    pub fn app_clock(&self) -> AppClock {
+        AppClock::new(self.clone())
+    }
+}
+
+impl Clock for FakeClock {
+    fn now(&self) -> io::Result<Duration> {
+        self.now.lock().unwrap().map_err(io::Error::from)
+    }
+}
+
+/// Controllable clipboard backend for testing `FR-CLIP-001` and `FR-CLIP-002`
+#[derive(Default)]
+pub struct FakeClipboardState {
+    pub value: Option<Zeroizing<String>>,
+    pub serving: bool,
+    pub copy_err: Option<ClipboardFailure>,
+    pub holds_err: Option<ClipboardFailure>,
+    pub clear_err: Option<ClipboardFailure>,
+    pub ops: Vec<&'static str>,
+}
+
+#[derive(Clone, Default)]
+pub struct FakeClipboard(pub Arc<Mutex<FakeClipboardState>>);
+
+impl FakeClipboard {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn current(&self) -> Option<String> {
+        self.0
+            .lock()
+            .unwrap()
+            .value
+            .as_ref()
+            .map(|value| value.as_str().to_owned())
+    }
+
+    pub fn is_serving(&self) -> bool {
+        self.0.lock().unwrap().serving
+    }
+
+    pub fn replace(&self, text: &str) {
+        let mut state = self.0.lock().unwrap();
+        state.value = Some(Zeroizing::new(text.to_owned()));
+        state.serving = false;
+    }
+
+    pub fn ops(&self) -> Vec<&'static str> {
+        std::mem::take(&mut self.0.lock().unwrap().ops)
+    }
+}
+
+impl Clipboard for FakeClipboard {
+    fn copy(&mut self, value: &str) -> Result<(), UiError> {
+        let mut state = self.0.lock().unwrap();
+        state.ops.push("copy");
+        if let Some(err) = state.copy_err {
+            return Err(UiError::Clipboard(err));
+        }
+        state.value = Some(Zeroizing::new(value.to_owned()));
+        state.serving = true;
+        Ok(())
+    }
+
+    fn holds(&mut self, value: &str) -> Result<bool, UiError> {
+        let mut state = self.0.lock().unwrap();
+        state.ops.push("holds");
+        if let Some(err) = state.holds_err {
+            return Err(UiError::Clipboard(err));
+        }
+        Ok(state
+            .value
+            .as_ref()
+            .is_some_and(|current| current.as_str() == value))
+    }
+
+    fn clear(&mut self) -> Result<(), UiError> {
+        let mut state = self.0.lock().unwrap();
+        state.ops.push("clear");
+        if let Some(err) = state.clear_err {
+            return Err(UiError::Clipboard(err));
+        }
+        state.value = Some(Zeroizing::new(String::new()));
+        Ok(())
+    }
+
+    fn release(&mut self) {
+        let mut state = self.0.lock().unwrap();
+        state.ops.push("release");
+        state.serving = false;
+    }
+}
+
 /// An app on a fake daemon, drawn into an in-memory 120 x 40 frame
 pub struct Harness {
     pub app: App,
@@ -543,6 +891,24 @@ impl Harness {
         }
     }
 
+    pub fn with_clipboard_and_clock(
+        state: FakeState,
+        clipboard: FakeClipboard,
+        clock: &FakeClock,
+    ) -> Self {
+        let (connector, daemon) = FakeConnector::new(state);
+        let mut app = App::new(Box::new(connector), None)
+            .with_clipboard(Box::new(clipboard))
+            .with_clock(clock.app_clock());
+        app.start();
+        Self {
+            app,
+            daemon,
+            frame: Frame::new(120, 40),
+            out: Zeroizing::new(Vec::new()),
+        }
+    }
+
     pub fn press(&mut self, key: Key) -> Flow {
         self.app.key(key)
     }
@@ -558,6 +924,14 @@ impl Harness {
         self.press(Key::Enter);
         assert!(self.app.is_pending(), "nothing was queued: {:?}", self.app);
         self.render();
+        assert_eq!(self.app.complete(None), Flow::Continue);
+    }
+
+    /// Draws the pending "Encrypting..." frame and completes the queued commit
+    pub fn commit(&mut self) {
+        assert!(self.app.is_pending(), "no commit queued: {:?}", self.app);
+        let frame = self.render();
+        assert!(frame.contains("Encrypting..."));
         assert_eq!(self.app.complete(None), Flow::Continue);
     }
 
@@ -793,6 +1167,25 @@ impl Harness {
     pub fn on(connector: impl Connect + 'static, vault_dir: Option<PathBuf>) -> Self {
         let (_, daemon) = FakeConnector::new(FakeState::missing());
         let mut app = App::new(Box::new(connector), vault_dir);
+        app.start();
+        Self {
+            app,
+            daemon,
+            frame: Frame::new(120, 40),
+            out: Zeroizing::new(Vec::new()),
+        }
+    }
+
+    pub fn on_with(
+        connector: impl Connect + 'static,
+        vault_dir: Option<PathBuf>,
+        clipboard: FakeClipboard,
+        clock: &FakeClock,
+    ) -> Self {
+        let (_, daemon) = FakeConnector::new(FakeState::missing());
+        let mut app = App::new(Box::new(connector), vault_dir)
+            .with_clipboard(Box::new(clipboard))
+            .with_clock(clock.app_clock());
         app.start();
         Self {
             app,

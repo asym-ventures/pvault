@@ -16,8 +16,8 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::time::Duration;
 
 use common::{
-    children_of, eventually, is_running, sample_fields, send_signal, Dirs, Harness, UiChild,
-    MARKER, PASSPHRASE, READY, UNLOCKED,
+    children_of, eventually, is_running, sample_fields, send_signal, Dirs, FakeClipboard,
+    FakeClock, Harness, UiChild, MARKER, PASSPHRASE, READY, UNLOCKED,
 };
 use pvault_ui::{AuthMode, Key, Launcher, Notice, Screen, UiError};
 use vault_ipc::{write_message, ErrorKind, MemoryState, Request, SecretField};
@@ -255,4 +255,66 @@ fn a_killed_ui_takes_its_daemon_down() {
     send_signal(ui.pid(), libc::SIGKILL);
     eventually("the daemon to stop", || !is_running(daemon));
     eventually("the socket to go", || !dirs.socket().exists());
+}
+
+#[test]
+fn edit_copy_and_delete_against_the_real_daemon() {
+    let Some(dirs) = Dirs::new("edit_copy_and_delete_against_the_real_daemon") else {
+        return;
+    };
+    dirs.seed();
+    let clip = FakeClipboard::new();
+    let clock = FakeClock::new(Duration::from_secs(10));
+    let mut h = Harness::on_with(
+        dirs.launcher(),
+        Some(dirs.vault.path().to_owned()),
+        clip.clone(),
+        &clock,
+    );
+    h.unlock();
+
+    // Create a new Login record
+    h.press(Key::Ctrl('n'));
+    h.press(Key::Enter);
+    h.type_text("Real Daemon Login");
+    h.press(Key::Tab);
+    h.type_text("svc.local");
+    h.press(Key::Tab);
+    h.type_text("bob");
+    h.press(Key::Tab);
+    h.type_text("real-daemon-secret");
+    h.press(Key::Ctrl('s'));
+    h.commit();
+    assert_eq!(h.view().notice(), Some(Notice::Saved));
+    assert_eq!(h.view().entries().len(), 6);
+
+    // Copy its password via CopyField without revealing it
+    h.press(Key::Ctrl('y'));
+    assert_eq!(clip.current().as_deref(), Some("real-daemon-secret"));
+    assert_eq!(h.view().revealed(), None);
+    assert_eq!(h.view().notice(), Some(Notice::Copied));
+
+    // Edit its title and save
+    h.press(Key::Ctrl('e'));
+    h.type_text(" v2");
+    h.press(Key::Ctrl('s'));
+    h.commit();
+    assert_eq!(h.view().notice(), Some(Notice::Saved));
+    assert_eq!(
+        h.view().selected().unwrap().title.as_str(),
+        "Real Daemon Login v2"
+    );
+
+    // Delete it with two-step Ctrl+D
+    h.press(Key::Ctrl('e'));
+    h.press(Key::Ctrl('d'));
+    h.press(Key::Ctrl('d'));
+    h.commit();
+    assert_eq!(h.view().notice(), Some(Notice::Deleted));
+    assert_eq!(h.view().entries().len(), 5);
+
+    // Re-unlock to confirm persistence on disk
+    h.press(Key::Ctrl('l'));
+    h.unlock();
+    assert_eq!(h.view().entries().len(), 5);
 }

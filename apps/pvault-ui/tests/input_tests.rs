@@ -108,3 +108,47 @@ fn debug_never_prints_typed_text() {
     assert_eq!(format!("{:?}", Key::Char('s')), "Char(..)");
     assert_eq!(format!("{:?}", Key::Ctrl('l')), "Ctrl('l')");
 }
+
+#[test]
+fn cursor_edits_multiline_and_loaded_text() {
+    let mut input = TextInput::new(8);
+    for ch in "ac".chars() {
+        assert!(input.push(ch));
+    }
+    assert_eq!(input.cursor(), 2);
+    input.left();
+    assert_eq!(input.cursor(), 1);
+    assert!(input.push('b'));
+    assert_eq!(input.to_secret().as_str(), "abc");
+    assert_eq!(input.cursor(), 2);
+
+    input.home();
+    assert_eq!(input.cursor(), 0);
+    input.pop();
+    assert_eq!(input.to_secret().as_str(), "abc");
+
+    input.right();
+    input.pop();
+    assert_eq!(input.to_secret().as_str(), "bc");
+    assert_eq!(input.cursor(), 0);
+
+    input.end();
+    assert_eq!(input.cursor(), 2);
+    input.right();
+    assert_eq!(input.cursor(), 2);
+
+    // Multi-line accepts '\n' and still rejects other control characters
+    let mut note = TextInput::multiline(16);
+    assert!(note.is_multiline());
+    assert!(note.push('a'));
+    assert!(note.push('\n'));
+    assert!(note.push('b'));
+    assert!(!note.push('\x1b'));
+    assert_eq!(note.to_secret().as_str(), "a\nb");
+
+    // Loading stored text keeps it verbatim even if longer than default capacity or containing controls
+    let loaded = TextInput::with_text(2, false, "hi\x1bthere");
+    assert_eq!(loaded.capacity(), 8);
+    assert_eq!(loaded.cursor(), 8);
+    assert_eq!(loaded.to_secret().as_str(), "hi\x1bthere");
+}
