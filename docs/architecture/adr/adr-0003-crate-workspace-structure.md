@@ -22,7 +22,7 @@ We organize the project into two binary applications and modular internal librar
 - `crates/vault-core`: In-memory decrypted record state machine, session management, and inactivity watchdog.
 
 ### 3. Strict Dependency Rules
-- **UI Boundary Rule**: `pvault-ui` depends strictly on `vault-ipc` and `vault-platform`. It must never depend on, import, or link `vault-crypto`, `vault-format`, `vault-storage`, or `vault-core`.
+- **UI Boundary Rule**: `pvault-ui` depends strictly on `vault-ipc`, `vault-platform` and the terminal stack ADR-0007 selects (`termion` and `unicode-width`). It also takes `libc`, for process hardening and signal handling, and `zeroize` directly; both are already linked through `vault-platform` and `vault-ipc`, so they add no crate. It must never depend on, import, or link `vault-crypto`, `vault-format`, `vault-storage`, or `vault-core`, not even as a dev-dependency.
 - **Crypto Purity Rule**: `vault-crypto` sits at the root of the dependency graph with zero platform, storage, or IPC dependencies.
 
 ## Consequences
@@ -33,3 +33,6 @@ We organize the project into two binary applications and modular internal librar
 ## Revision History
 ### 0.1.0 - 2026-10-18
 Extracted into standalone ADR from System Architecture.
+
+### 0.2.0 - 2026-12-07
+The UI Boundary Rule names the ADR-0007 terminal stack and lets `pvault-ui` take `libc` and `zeroize` directly, since both are already linked through `vault-platform` and `vault-ipc`. It previously named only `vault-ipc` and `vault-platform`. The key-holding crates are now excluded from dev-dependencies too, so a plain `cargo tree -p pvault-ui` shows none of them.

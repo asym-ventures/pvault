@@ -8,5 +8,5 @@ members = [
     "crates/vault-ipc",
     "crates/vault-core",
     "apps/pvaultd",
-    #"apps/pvault-ui",
+    "apps/pvault-ui",
 ]
