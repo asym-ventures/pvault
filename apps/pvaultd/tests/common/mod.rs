@@ -10,7 +10,7 @@ use std::io::{self, BufRead, BufReader, Cursor, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::process::{self, Child, ChildStdout, Command, ExitStatus, Stdio};
+use std::process::{self, Child, ChildStderr, ChildStdout, Command, ExitStatus, Stdio};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -608,6 +608,9 @@ impl Dirs {
 /// The real `pvaultd` executable, or a wrapper around it, running on RAM-backed directories
 pub struct DaemonProcess {
     child: Child,
+    stderr: BufReader<ChildStderr>,
+    /// Stderr read while waiting for the daemon to listen
+    seen: String,
     pub socket: PathBuf,
 }
 
@@ -624,27 +627,38 @@ impl DaemonProcess {
     }
 
     /// Starts `command`, which must end up running pvaultd on `dirs`, and waits until it listens
+    ///
+    /// The socket file appears at `bind`, a moment before `listen`, so its existence does not
+    /// mean a connect would succeed, and a probing connect would itself be the one client. The
+    /// daemon's `listening` line, logged once `listen` succeeded, is the readiness signal
     pub fn start_command(mut command: Command, dirs: &Dirs) -> Self {
-        let child = command
+        let mut child = command
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
+        let stderr = BufReader::new(child.stderr.take().unwrap());
         let mut daemon = Self {
             child,
+            stderr,
+            seen: String::new(),
             socket: dirs.socket(),
         };
-        let deadline = Instant::now() + Duration::from_secs(30);
-        while !daemon.socket.exists() {
-            if let Some(status) = daemon.child.try_wait().unwrap() {
-                let (_, stderr) = daemon.output();
-                panic!("pvaultd exited with {status} before listening: {stderr}");
+        loop {
+            let start = daemon.seen.len();
+            if daemon.stderr.read_line(&mut daemon.seen).unwrap() == 0 {
+                let status = daemon.child.wait().unwrap();
+                panic!(
+                    "pvaultd exited with {status} before listening: {}",
+                    daemon.seen
+                );
             }
-            assert!(Instant::now() < deadline, "pvaultd never started listening");
-            thread::sleep(Duration::from_millis(5));
+            if daemon.seen[start..] == *"pvaultd: listening\n" {
+                assert!(daemon.socket.exists(), "listening without a socket");
+                return daemon;
+            }
         }
-        daemon
     }
 
     pub fn pid(&self) -> u32 {
@@ -658,7 +672,7 @@ impl DaemonProcess {
         assert_eq!(rc, 0, "kill failed");
     }
 
-    /// Waits for the exit, at most 30 s, and returns the status with stdout and stderr
+    /// Waits for the exit, at most 30 s, and returns the status with all of stdout and stderr
     pub fn finish(mut self) -> (ExitStatus, String, String) {
         let deadline = Instant::now() + Duration::from_secs(30);
         let status = loop {
@@ -671,20 +685,13 @@ impl DaemonProcess {
             }
             thread::sleep(Duration::from_millis(5));
         };
-        let (stdout, stderr) = self.output();
-        (status, stdout, stderr)
-    }
-
-    fn output(&mut self) -> (String, String) {
         let mut stdout = String::new();
-        let mut stderr = String::new();
         if let Some(mut out) = self.child.stdout.take() {
             out.read_to_string(&mut stdout).unwrap();
         }
-        if let Some(mut err) = self.child.stderr.take() {
-            err.read_to_string(&mut stderr).unwrap();
-        }
-        (stdout, stderr)
+        let mut stderr = std::mem::take(&mut self.seen);
+        self.stderr.read_to_string(&mut stderr).unwrap();
+        (status, stdout, stderr)
     }
 }
 

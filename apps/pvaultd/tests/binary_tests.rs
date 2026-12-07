@@ -185,7 +185,9 @@ fn a_pinned_peer_pid_refuses_every_other_process() {
     let daemon = DaemonProcess::start(&dirs, &["--peer-pid", "1"]);
     for _ in 0..2 {
         let mut ui = raw_client(&daemon.socket);
-        write_message(&mut ui, &Request::Status).unwrap();
+        // The daemon runs concurrently and may already have closed the connection, so the
+        // request may not even be sent; either way no response may come back
+        let _ = write_message(&mut ui, &Request::Status);
         assert!(closed_without_response(&mut ui));
     }
     assert!(daemon.socket.exists());
