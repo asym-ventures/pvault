@@ -1,0 +1,18 @@
+[package]
+name = "pvault-e2e"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "V1.0 end-to-end acceptance suite (ACC-NET-01..ACC-RAM-01) for pvault"
+
+[dev-dependencies]
+pvault-ui = { path = "../../apps/pvault-ui" }
+pvaultd = { path = "../../apps/pvaultd" }
+vault-core = { path = "../../crates/vault-core" }
+vault-crypto = { path = "../../crates/vault-crypto" }
+vault-format = { path = "../../crates/vault-format" }
+vault-ipc = { path = "../../crates/vault-ipc" }
+vault-platform = { path = "../../crates/vault-platform" }
+vault-storage = { path = "../../crates/vault-storage", features = ["fault-injection"] }
+libc = "0.2"
+zeroize = "1.8"

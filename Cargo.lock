@@ -207,6 +207,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "pvault-e2e"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "pvault-ui",
+ "pvaultd",
+ "vault-core",
+ "vault-crypto",
+ "vault-format",
+ "vault-ipc",
+ "vault-platform",
+ "vault-storage",
+ "zeroize",
+]
+
+[[package]]
 name = "pvault-ui"
 version = "0.1.0"
 dependencies = [
