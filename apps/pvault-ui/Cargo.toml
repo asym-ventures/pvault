@@ -1,0 +1,13 @@
+[package]
+name = "pvault-ui"
+version = "0.1.0"
+edition = "2021"
+description = "pvault terminal client: spawns its own pvaultd, discreet unlock with RAM warning, masked read-only catalog with single-field reveal and a live auto-lock countdown"
+
+[dependencies]
+vault-ipc = { path = "../../crates/vault-ipc" } # Frame reading/writing and the request/response DTOs sent to pvaultd
+vault-platform = { path = "../../crates/vault-platform" } # SO_PEERCRED check of the spawned daemon, the runtime directory path and the OD-SEC-04 keyfile mount check
+termion = "4" # ADR-0007 terminal stack: raw mode, terminal size and escape-sequence decoding; links only libc and numtoa
+unicode-width = "0.2" # ADR-0007 terminal stack: display width of record text, so wide characters never overrun a column; no dependencies
+libc = "0.2" # prctl, setrlimit, signalfd, poll and tcflush for hardening and the event loop; already linked via vault-platform (ADR-0003 rev 0.2.0)
+zeroize = "1.8" # Typed secrets, revealed values and frame buffers wipe themselves; already linked via vault-ipc (ADR-0003 rev 0.2.0)
