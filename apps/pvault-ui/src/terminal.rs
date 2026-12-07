@@ -2,8 +2,10 @@
 //!
 //! One thread polls three descriptors: the terminal's input, the signal descriptor and the
 //! daemon socket. Keys go to the app, a tick goes out once a second, and the frame is redrawn
-//! after every event. An unlock is sent only after "Decrypting..." is drawn, and keys typed
-//! while the key is derived are discarded, as the PRD's Authenticating state disables input.
+//! after every event. The wait also ends at the app's own next deadline, so the clipboard is
+//! purged at 15 s and an armed delete disarms at 5 s, not at the next tick. An unlock is sent
+//! only after "Decrypting..." is drawn and a commit only after "Encrypting...", and keys typed
+//! meanwhile are discarded, as the PRD's Authenticating and Committing states disable input.
 //!
 //! The terminal is used through standard input and output, which must both be terminals.
 //! Input is read straight from the descriptor, not through std's buffered `Stdin`, so typed
@@ -122,7 +124,10 @@ pub fn run(app: &mut App, signals: &mut Signals) -> Result<(), UiError> {
             continue;
         }
 
-        let timeout = next_tick.saturating_duration_since(Instant::now());
+        let mut timeout = next_tick.saturating_duration_since(Instant::now());
+        if let Some(deadline) = app.until_deadline() {
+            timeout = timeout.min(deadline);
+        }
         let daemon = app.connection().map(AsFd::as_fd);
         let [typed, signalled, daemon_ready] = sys::poll_readable(
             [Some(input.as_fd()), Some(signals.as_fd()), daemon],
@@ -149,6 +154,7 @@ pub fn run(app: &mut App, signals: &mut Signals) -> Result<(), UiError> {
         if daemon_ready && hung_up(app)? {
             app.hang_up();
         }
+        app.expire();
         if Instant::now() >= next_tick {
             app.tick();
             next_tick = Instant::now() + TICK;

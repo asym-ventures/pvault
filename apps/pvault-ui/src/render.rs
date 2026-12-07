@@ -11,7 +11,8 @@
 //!
 //! Record text never steers the terminal: control characters are drawn as U+FFFD and
 //! zero-width characters are dropped, so a hostile title cannot inject an escape sequence.
-//! Sensitive fields are drawn as [`MASK`] unless revealed (`FR-UI-002`)
+//! Sensitive fields are drawn as [`MASK`] unless revealed, in the catalog and in the edit form
+//! alike (`FR-UI-002`). A copied value is never drawn (`FR-CLIP-001`)
 
 use std::fmt::{self, Write as _};
 
@@ -20,9 +21,11 @@ use vault_ipc::{ErrorKind, MemoryState};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::app::{
-    clear_fields, field_label, kind_name, masked_fields, App, AuthMode, CatalogView, FormField,
-    LockScreen, Pending, Screen, Stopped,
+    clear_fields, field_label, kind_name, masked_fields, tag_name, App, Arming, AuthMode,
+    CatalogView, Editor, FormField, LockScreen, Mode, Notice, Pending, Screen, Stopped, Warning,
+    DRAFT_ALERT_SECS,
 };
+use crate::edit::{Category, EditField, EditForm, FieldKind};
 
 /// What every masked field shows: the same twelve bullets whatever the value, so not even its
 /// length shows (`FR-UI-002`)
@@ -34,6 +37,9 @@ pub const MIN_HEIGHT: usize = 12;
 
 /// Marks the second column of a wide character
 const WIDE_TAIL: char = '\0';
+
+/// Rows a shown multi-line field takes in the edit form
+const MULTILINE_ROWS: usize = 6;
 
 /// Longest SGR sequence plus the longest UTF-8 character: the most bytes one cell encodes to
 const CELL_MAX: usize = 16;
@@ -232,6 +238,69 @@ impl Frame {
         row + 1
     }
 
+    /// As [`Frame::put`], for typed text held as `char`s
+    pub fn put_text(
+        &mut self,
+        x: usize,
+        y: usize,
+        max: usize,
+        chars: &[char],
+        style: Style,
+    ) -> usize {
+        self.put_chars(x, y, max, chars.iter().copied(), style)
+    }
+
+    /// Writes an edited field's `chars` wrapped into `width` columns, showing at most `rows`
+    /// rows: those around `cursor`, which is drawn inverted, or the first ones without a cursor.
+    /// In a multi-line field '\n' starts a new row; elsewhere it is drawn as U+FFFD. Returns
+    /// the rows used, at least one
+    #[allow(clippy::too_many_arguments)]
+    pub fn put_editable(
+        &mut self,
+        x: usize,
+        y: usize,
+        width: usize,
+        rows: usize,
+        chars: &[char],
+        multiline: bool,
+        cursor: Option<usize>,
+        style: Style,
+    ) -> usize {
+        let width = self.room(x, y, width);
+        if width == 0 || rows == 0 {
+            return 1;
+        }
+        let mut at_cursor = None;
+        let end = lay_out(chars, width, multiline, |index, row, col, ch, _| {
+            if Some(index) == cursor {
+                at_cursor = Some((row, col, ch));
+            }
+        });
+        let (cursor_row, cursor_col, cursor_ch) = match (cursor, at_cursor) {
+            (Some(_), Some(place)) => place,
+            (Some(_), None) => (end.0, end.1, ' '),
+            (None, _) => (0, 0, ' '),
+        };
+        let first = cursor_row.saturating_sub(rows - 1);
+        lay_out(chars, width, multiline, |_, row, col, ch, w| {
+            if w > 0 && row >= first && row < first + rows {
+                self.set(x + col, y + row - first, ch, w, style);
+            }
+        });
+        if cursor.is_some() {
+            let ch = if cursor_ch == '\0' { ' ' } else { cursor_ch };
+            let w = shown(ch).map_or(1, |(_, w)| w);
+            self.set(
+                x + cursor_col,
+                y + cursor_row - first,
+                ch,
+                w,
+                Style::Inverse,
+            );
+        }
+        (end.0 + 1).min(rows).max(cursor_row + 1 - first)
+    }
+
     /// Gives every cell of row `y` this style, as a background for what is written next
     pub fn fill_row(&mut self, y: usize, style: Style) {
         if y < self.height {
@@ -356,6 +425,42 @@ impl fmt::Debug for Frame {
     }
 }
 
+/// Steps through `chars` as laid out from column 0 of row 0 in `width` columns, calling
+/// `each(index, row, col, ch, columns)` for every character: what is drawn and where, with 0
+/// columns for one that draws nothing, such as '\n' in a multi-line field. Returns the row and
+/// column just past the last character
+fn lay_out(
+    chars: &[char],
+    width: usize,
+    multiline: bool,
+    mut each: impl FnMut(usize, usize, usize, char, usize),
+) -> (usize, usize) {
+    let (mut row, mut col) = (0, 0);
+    for (index, &ch) in chars.iter().enumerate() {
+        if multiline && ch == '\n' {
+            each(index, row, col, ' ', 0);
+            row += 1;
+            col = 0;
+            continue;
+        }
+        let Some((drawn, w)) = shown(ch) else {
+            each(index, row, col, ' ', 0);
+            continue;
+        };
+        if col + w > width {
+            row += 1;
+            col = 0;
+        }
+        each(index, row, col, drawn, w);
+        col += w;
+    }
+    if col >= width {
+        (row + 1, 0)
+    } else {
+        (row, col)
+    }
+}
+
 /// How a character is drawn: control characters as U+FFFD, zero-width ones not at all
 fn shown(ch: char) -> Option<(char, usize)> {
     if ch.is_control() {
@@ -407,13 +512,17 @@ pub fn render(app: &App, frame: &mut Frame) {
         }
         Screen::Locked(lock) => lock_screen(lock, frame),
         Screen::Decrypting(pending) => decrypting(pending, frame),
-        Screen::Unlocked(view) => catalog(view, frame),
+        Screen::Unlocked(view) => unlocked(app, view, frame),
         Screen::Stopped(stopped) => stopped_screen(stopped, frame),
     }
 }
 
 /// Top row: the name on the left, `right` right-aligned
 fn header(frame: &mut Frame, right: &str) {
+    header_styled(frame, right, Style::Plain);
+}
+
+fn header_styled(frame: &mut Frame, right: &str, style: Style) {
     frame.put(1, 0, 8, "pvault", Style::Bold);
     let width = right
         .chars()
@@ -421,7 +530,17 @@ fn header(frame: &mut Frame, right: &str) {
         .map(|(_, w)| w)
         .sum::<usize>();
     let x = frame.width.saturating_sub(width + 1).max(9);
-    frame.put(x, 0, frame.width - x, right, Style::Plain);
+    frame.put(x, 0, frame.width - x, right, style);
+}
+
+/// A full-width alert row, for warnings that must not be missed
+fn alert_row(frame: &mut Frame, y: usize, args: fmt::Arguments<'_>) {
+    frame.fill_row(y, Style::Alert);
+    frame.put_fmt(1, y, frame.width - 2, Style::Alert, args);
+}
+
+fn warning_row(frame: &mut Frame, y: usize, warning: Warning) {
+    alert_row(frame, y, format_args!("! {warning}"));
 }
 
 /// Bottom row: key hints
@@ -498,6 +617,10 @@ fn lock_screen(lock: &LockScreen, frame: &mut Frame) {
     y += 2;
     if let Some(notice) = lock.notice() {
         frame.put_fmt(2, y, width, Style::Bold, format_args!("{notice}"));
+        y += 1;
+    }
+    if let Some(warning) = lock.warning() {
+        warning_row(frame, (y + 1).min(frame.height - 2), warning);
     }
     footer(
         frame,
@@ -505,7 +628,8 @@ fn lock_screen(lock: &LockScreen, frame: &mut Frame) {
     );
 }
 
-/// "Decrypting..." and nothing else: no parameters, sizes or algorithms (`FR-AUTH-003`)
+/// "Decrypting..." and nothing else: no parameters, sizes or algorithms (`FR-AUTH-003`). A
+/// keyfile warning stays up
 fn decrypting(pending: &Pending, frame: &mut Frame) {
     header(frame, "Locked");
     let text = match pending.mode() {
@@ -513,15 +637,280 @@ fn decrypting(pending: &Pending, frame: &mut Frame) {
         AuthMode::Create => "Creating the vault...",
     };
     frame.put(2, 2, frame.width - 4, text, Style::Bold);
+    if let Some(warning) = pending.warning() {
+        warning_row(frame, 4, warning);
+    }
 }
 
-fn catalog(view: &CatalogView, frame: &mut Frame) {
-    let (width, height) = (frame.width, frame.height);
-    let status = match view.countdown() {
-        Some(seconds) => format!("Auto-lock in {seconds} s · Ctrl+L lock"),
-        None => "Ctrl+L lock".to_owned(),
+/// The unlocked screen: the header with both countdowns, the mode's body, the messages and the
+/// key hints
+fn unlocked(app: &App, view: &CatalogView, frame: &mut Frame) {
+    let editor = view.editor();
+    let committing = editor.and_then(Editor::committing).is_some();
+    let mut status = String::new();
+    if let Some(seconds) = app.clipboard_countdown() {
+        let _ = write!(status, "Clipboard clears in {seconds} s · ");
+    }
+    // An open draft is lost when the vault locks: warn before it does
+    let alert = editor.is_some()
+        && view
+            .countdown()
+            .is_some_and(|seconds| seconds <= DRAFT_ALERT_SECS);
+    match view.countdown() {
+        Some(seconds) if alert => {
+            let _ = write!(
+                status,
+                "Auto-lock in {seconds} s: save or lose the draft · Ctrl+L lock"
+            );
+        }
+        Some(seconds) => {
+            let _ = write!(status, "Auto-lock in {seconds} s · Ctrl+L lock");
+        }
+        None => status.push_str("Ctrl+L lock"),
+    }
+    header_styled(
+        frame,
+        &status,
+        if alert { Style::Alert } else { Style::Plain },
+    );
+
+    if committing {
+        // Nothing but the discreet state while the vault is written (PRD §6.1 state 5)
+        frame.put(2, 2, frame.width - 4, "Encrypting...", Style::Bold);
+        return;
+    }
+    let armed = editor.and_then(|editor| Some((editor.armed()?, editor.armed_remaining()?)));
+    let messages = usize::from(view.notice().is_some())
+        + usize::from(view.warning().is_some())
+        + usize::from(armed.is_some());
+    // The header, the messages and the footer
+    let body = frame.height - 2 - messages;
+    match view.mode() {
+        Mode::Browse => catalog(view, frame, body),
+        Mode::Choose(at) => chooser(*at, frame),
+        Mode::Edit(editor) => edit_form(editor.form(), frame, body),
+    }
+
+    let width = frame.width;
+    let mut y = frame.height - 1 - messages;
+    if let Some((action, left)) = armed {
+        let seconds = left.as_millis().div_ceil(1000);
+        match action {
+            Arming::Delete => alert_row(
+                frame,
+                y,
+                format_args!(
+                    "Confirm Delete? Press Ctrl+D again within {seconds} s to delete this record"
+                ),
+            ),
+            Arming::Discard => alert_row(
+                frame,
+                y,
+                format_args!("Discard changes? Press Esc again within {seconds} s to discard them"),
+            ),
+        }
+        y += 1;
+    }
+    if let Some(notice) = view.notice() {
+        notice_row(frame, y, width, notice);
+        y += 1;
+    }
+    if let Some(warning) = view.warning() {
+        warning_row(frame, y, warning);
+    }
+    let hints = match view.mode() {
+        Mode::Browse => "↑↓ record · Tab field · Enter show/hide · Ctrl+Y copy · Ctrl+E edit · Ctrl+N new · type to filter · Ctrl+Q quit",
+        Mode::Choose(_) => "↑↓ category · Enter open the form · Esc back · Ctrl+Q quit",
+        Mode::Edit(editor) => edit_hints(editor.form()),
     };
-    header(frame, &status);
+    footer(frame, hints);
+}
+
+fn notice_row(frame: &mut Frame, y: usize, width: usize, notice: Notice) {
+    if notice.is_alert() {
+        alert_row(frame, y, format_args!("{notice}"));
+    } else {
+        frame.put_fmt(1, y, width - 2, Style::Bold, format_args!("{notice}"));
+    }
+}
+
+fn edit_hints(form: &EditForm) -> &'static str {
+    match (form.id().is_some(), form.category() == Category::ItemSet) {
+        (true, true) => "Tab next · Ctrl+S save · Esc cancel · Ctrl+R show/hide · Ctrl+A add entry · Ctrl+D delete",
+        (true, false) => "Tab next · Ctrl+S save · Esc cancel · Ctrl+R show/hide · Ctrl+D delete",
+        (false, true) => "Tab next · Ctrl+S save · Esc cancel · Ctrl+R show/hide · Ctrl+A add entry",
+        (false, false) => "Tab next · Ctrl+S save · Esc cancel · Ctrl+R show/hide",
+    }
+}
+
+/// The category list of a new record
+fn chooser(at: usize, frame: &mut Frame) {
+    let width = frame.width - 4;
+    frame.put(2, 1, width, "New record: choose its category", Style::Bold);
+    frame.put_repeat(0, 2, frame.width, '─', frame.width, Style::Dim);
+    for (index, category) in Category::ALL.iter().enumerate() {
+        let y = 3 + index;
+        if index == at {
+            frame.fill_row(y, Style::Inverse);
+            frame.put(1, y, 1, "▸", Style::Inverse);
+            frame.put(3, y, width, category.name(), Style::Inverse);
+        } else {
+            frame.put(3, y, width, category.name(), Style::Plain);
+        }
+    }
+}
+
+/// The draft: one row per field, a shown multi-line field more. Sensitive fields show the mask
+/// unless the focused one is shown; the focused text field shows its cursor
+fn edit_form(form: &EditForm, frame: &mut Frame, body: usize) {
+    let width = frame.width;
+    let used = match form.id() {
+        Some(_) => frame.put_fmt(
+            2,
+            1,
+            20,
+            Style::Bold,
+            format_args!("Edit {}: ", form.category().name()),
+        ),
+        None => frame.put_fmt(
+            2,
+            1,
+            20,
+            Style::Bold,
+            format_args!("New {}: ", form.category().name()),
+        ),
+    };
+    if let Some(title) = form.text(FieldKind::Title) {
+        frame.put_text(
+            2 + used,
+            1,
+            width.saturating_sub(4 + used),
+            title.chars(),
+            Style::Bold,
+        );
+    }
+    frame.put_repeat(0, 2, width, '─', width, Style::Dim);
+
+    let fields: Vec<&EditField> = form.fields().collect();
+    let focus = fields
+        .iter()
+        .position(|field| field.kind() == form.focused())
+        .unwrap_or(0);
+    let rows_of = |index: usize| {
+        let field = fields[index];
+        let kind = field.kind();
+        let clear = !kind.is_sensitive() || (index == focus && form.is_shown());
+        if index == focus && kind.is_multiline() && clear {
+            MULTILINE_ROWS
+        } else {
+            1
+        }
+    };
+    let top = 3;
+    let room = body.saturating_sub(top);
+    // The first field drawn: as early as still leaves the focused one in view
+    let mut first = 0;
+    while first < focus && (first..=focus).map(rows_of).sum::<usize>() > room {
+        first += 1;
+    }
+    let mut y = top;
+    for (index, field) in fields.iter().enumerate().skip(first) {
+        if y >= body {
+            break;
+        }
+        let rows = if index == focus {
+            rows_of(index).min(body - y)
+        } else {
+            let rows = rows_of(index);
+            if y + rows > body {
+                break;
+            }
+            rows
+        };
+        y += edit_field(form, field, index == focus, frame, y, rows);
+    }
+}
+
+/// One field of the draft; returns the rows used
+fn edit_field(
+    form: &EditForm,
+    field: &EditField,
+    focused: bool,
+    frame: &mut Frame,
+    y: usize,
+    rows: usize,
+) -> usize {
+    let kind = field.kind();
+    let input = field.input();
+    if focused {
+        frame.put(1, y, 1, "▸", Style::Bold);
+    }
+    frame.put_fmt(3, y, 12, Style::Dim, format_args!("{kind}"));
+    let hint_width = if focused && kind.is_sensitive() {
+        16
+    } else {
+        0
+    };
+    let value_width = frame.width.saturating_sub(18 + hint_width);
+    let shown = !kind.is_sensitive() || (focused && form.is_shown());
+    let used = if kind.is_choice() {
+        let value = match kind {
+            FieldKind::Tag => tag_name(form.tag()),
+            _ => form.algorithm(),
+        };
+        let style = if focused {
+            Style::Inverse
+        } else {
+            Style::Plain
+        };
+        frame.put_fmt(16, y, value_width, style, format_args!("◂ {value} ▸"));
+        1
+    } else if !shown {
+        // Never the value, nor its length (FR-UI-002)
+        if input.is_empty() {
+            frame.put(16, y, value_width, "(empty)", Style::Dim);
+        } else {
+            frame.put(16, y, value_width, MASK, Style::Dim);
+        }
+        1
+    } else if input.is_empty() && !focused {
+        frame.put(
+            16,
+            y,
+            value_width,
+            if kind.is_optional() {
+                "(none)"
+            } else {
+                "(empty)"
+            },
+            Style::Dim,
+        );
+        1
+    } else {
+        frame.put_editable(
+            16,
+            y,
+            value_width,
+            rows,
+            input.chars(),
+            input.is_multiline(),
+            focused.then(|| input.cursor()),
+            Style::Plain,
+        )
+    };
+    if hint_width > 0 {
+        let hint = if form.is_shown() {
+            "[Ctrl+R: hide]"
+        } else {
+            "[Ctrl+R: show]"
+        };
+        frame.put(16 + value_width + 1, y, hint_width, hint, Style::Dim);
+    }
+    used.max(1)
+}
+
+fn catalog(view: &CatalogView, frame: &mut Frame, body: usize) {
+    let width = frame.width;
 
     let label = "Filter: ";
     frame.put(1, 1, label.len(), label, Style::Dim);
@@ -543,28 +932,13 @@ fn catalog(view: &CatalogView, frame: &mut Frame) {
     );
     frame.put_repeat(0, 2, width, '─', width, Style::Dim);
 
-    let messages = usize::from(view.notice().is_some()) + usize::from(view.warning().is_some());
-    // Header, filter, two rules and the footer
-    let body = height - 5 - messages;
-    let list_rows = (body / 2).max(3);
-    let detail_rows = body - list_rows;
+    // Below the filter and two rules
+    let rows = body.saturating_sub(4);
+    let list_rows = (rows / 2).max(3);
+    let detail_rows = rows.saturating_sub(list_rows);
     record_list(view, frame, 3, list_rows);
     frame.put_repeat(0, 3 + list_rows, width, '─', width, Style::Dim);
     record_detail(view, frame, 4 + list_rows, detail_rows);
-
-    let mut y = height - 1 - messages;
-    if let Some(notice) = view.notice() {
-        frame.put_fmt(1, y, width - 2, Style::Bold, format_args!("{notice}"));
-        y += 1;
-    }
-    if let Some(warning) = view.warning() {
-        frame.fill_row(y, Style::Alert);
-        frame.put_fmt(1, y, width - 2, Style::Alert, format_args!("! {warning}"));
-    }
-    footer(
-        frame,
-        "↑↓ record · Tab field · Enter show/hide · type to filter · Ctrl+L lock · Ctrl+Q quit",
-    );
 }
 
 fn record_list(view: &CatalogView, frame: &mut Frame, top: usize, rows: usize) {
@@ -684,9 +1058,14 @@ fn stopped_screen(stopped: &Stopped, frame: &mut Frame) {
         "The vault service stopped. Everything shown was cleared.",
         Style::Bold,
     );
-    frame.put(2, 4, width, stopped.reason(), Style::Dim);
+    let mut y = 4;
+    if stopped.draft_discarded() {
+        frame.put(2, 3, width, "Unsaved changes were discarded.", Style::Bold);
+        y += 1;
+    }
+    frame.put(2, y, width, stopped.reason(), Style::Dim);
     if let Some(line) = stopped.daemon_line() {
-        frame.put(2, 5, width, line, Style::Dim);
+        frame.put(2, y + 1, width, line, Style::Dim);
     }
     footer(frame, "R start it again · Q quit");
 }

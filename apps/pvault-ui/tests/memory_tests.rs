@@ -19,7 +19,10 @@ use std::slice;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
-use common::{FakeState, Harness, MARKER, PASSPHRASE};
+use std::time::Duration;
+
+use common::{FakeClipboard, FakeClock, FakeState, Harness, MARKER, PASSPHRASE};
+use pvault_ui::app::CLIPBOARD_LIFETIME;
 use pvault_ui::{Key, Screen};
 
 thread_local! {
@@ -196,8 +199,10 @@ fn use_the_vault(h: &mut Harness) {
 #[test]
 fn nothing_from_the_vault_stays_in_memory_once_locked_and_no_secret_is_freed() {
     let state = FakeState::locked();
+    let clip = FakeClipboard::new();
+    let clock = FakeClock::new(Duration::from_secs(10));
     armed(|| {
-        let mut h = Harness::new(state);
+        let mut h = Harness::with_clipboard_and_clock(state, clip.clone(), &clock);
         h.render();
         assert_eq!(live_blocks_with_marker(), 0, "locked at start");
 
@@ -230,11 +235,49 @@ fn nothing_from_the_vault_stays_in_memory_once_locked_and_no_secret_is_freed() {
         h.render();
         assert!(live_blocks_with_marker() > before, "the scan misses frames");
 
+        // Copy to clipboard, then expire after 15 s and lock
+        h.press(Key::Ctrl('y'));
+        assert!(h.app.clipboard_countdown().is_some());
+        clock.advance(CLIPBOARD_LIFETIME);
+        h.app.expire();
+        assert_eq!(h.app.clipboard_countdown(), None);
+        h.press(Key::Ctrl('y'));
+
+        // Edit an existing record with cursor edits and reveal, then lock while editing
+        h.press(Key::Ctrl('e'));
+        h.type_text("draft-s3cr3t ");
+        h.press(Key::Tab);
+        h.press(Key::Ctrl('r'));
+        h.render();
+
         h.press(Key::Ctrl('l'));
         h.render();
-        assert_eq!(live_blocks_with_marker(), 0, "after Ctrl+L");
+        assert_eq!(
+            live_blocks_with_marker(),
+            0,
+            "after Ctrl+L with edit and clipboard"
+        );
 
+        // Create and save a record, then discard an edit draft, then watchdog lock
         use_the_vault(&mut h);
+        h.press(Key::Ctrl('n'));
+        h.press(Key::Enter);
+        h.type_text("s3cr3t-new");
+        h.press(Key::Tab);
+        h.type_text("s3cr3t-svc");
+        h.press(Key::Tab);
+        h.type_text("s3cr3t-usr");
+        h.press(Key::Tab);
+        h.type_text("s3cr3t-pwd");
+        h.press(Key::Ctrl('s'));
+        h.commit();
+        h.press(Key::Ctrl('e'));
+        h.type_text("s3cr3t-discard");
+        h.press(Key::Esc);
+        h.press(Key::Esc);
+        h.press(Key::Ctrl('y'));
+        h.press(Key::Ctrl('e'));
+        h.type_text("s3cr3t-watchdog");
         h.daemon.state().watchdog_fired = true;
         h.app.tick();
         assert!(matches!(h.app.screen(), Screen::Locked(_)));
@@ -242,18 +285,25 @@ fn nothing_from_the_vault_stays_in_memory_once_locked_and_no_secret_is_freed() {
         assert_eq!(live_blocks_with_marker(), 0, "after the watchdog lock");
 
         use_the_vault(&mut h);
+        h.press(Key::Ctrl('y'));
+        h.press(Key::Ctrl('e'));
+        h.type_text("s3cr3t-hangup");
         h.daemon.hang_up();
         h.app.hang_up();
         assert!(matches!(h.app.screen(), Screen::Stopped(_)));
         h.render();
         assert_eq!(live_blocks_with_marker(), 0, "after the daemon went away");
 
-        // A new daemon, a last session, and the UI quits while unlocked
+        // A new daemon, a last session, and the UI quits while unlocked with active clipboard & draft
         h.press(Key::Char('r'));
         use_the_vault(&mut h);
+        h.press(Key::Ctrl('y'));
+        h.press(Key::Ctrl('e'));
+        h.type_text("s3cr3t-drop");
         h.frame.resize(80, 24);
         h.render();
         drop(h);
+        drop(clip);
         assert_eq!(live_blocks_with_marker(), 0, "after quitting");
     });
 

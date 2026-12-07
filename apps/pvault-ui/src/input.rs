@@ -138,44 +138,116 @@ fn utf8_len(lead: u8) -> usize {
     }
 }
 
-/// A single-line text field over a buffer allocated once, at most `max_chars` long
+/// A text field over a buffer allocated once, at most `max_chars` long, edited at a cursor
 ///
-/// Characters are stored one `char` each, so deleting one wipes exactly its slot.
-/// Control characters are refused: a field never holds anything that could steer the terminal
+/// Characters are stored one `char` each. Inserting moves the characters after the cursor up
+/// within the buffer, and deleting moves them down and wipes the slot that falls free, so no
+/// copy of a deleted character is left behind. Typed control characters are refused, so a
+/// field never holds anything that could steer the terminal; a multi-line field takes '\n'.
+/// The cursor sits at the end unless moved, so a field edited only with [`TextInput::push`]
+/// and [`TextInput::pop`] appends and deletes at its end
 pub struct TextInput {
     chars: Zeroizing<Vec<char>>,
+    cursor: usize,
+    multiline: bool,
 }
 
 impl TextInput {
     pub fn new(max_chars: usize) -> Self {
         Self {
             chars: Zeroizing::new(Vec::with_capacity(max_chars)),
+            cursor: 0,
+            multiline: false,
         }
     }
 
-    /// Appends `ch`; returns false, changing nothing, when the field is full or `ch` is a
-    /// control character
+    /// A field that also takes '\n'
+    pub fn multiline(max_chars: usize) -> Self {
+        Self {
+            multiline: true,
+            ..Self::new(max_chars)
+        }
+    }
+
+    /// A field holding `text`, with room for at least `max_chars` and always for all of
+    /// `text`, cursor at the end. `text` is stored as it is, control characters included, so a
+    /// stored value is never altered by loading it; they are drawn as U+FFFD
+    pub fn with_text(max_chars: usize, multiline: bool, text: &str) -> Self {
+        let mut chars = Zeroizing::new(Vec::with_capacity(max_chars.max(text.chars().count())));
+        chars.extend(text.chars());
+        Self {
+            cursor: chars.len(),
+            chars,
+            multiline,
+        }
+    }
+
+    /// Inserts `ch` at the cursor and moves past it; returns false, changing nothing, when the
+    /// field is full or `ch` is a control character other than '\n' in a multi-line field
     pub fn push(&mut self, ch: char) -> bool {
-        if ch.is_control() || self.chars.len() == self.chars.capacity() {
+        let allowed = !ch.is_control() || (self.multiline && ch == '\n');
+        if !allowed || self.chars.len() == self.chars.capacity() {
             return false;
         }
-        self.chars.push(ch);
+        // Within capacity, so the buffer never moves
+        self.chars.insert(self.cursor, ch);
+        self.cursor += 1;
         true
     }
 
-    /// Removes the last character and wipes its slot
+    /// Removes the character before the cursor and wipes the slot that falls free
     pub fn pop(&mut self) {
+        let Some(at) = self.cursor.checked_sub(1) else {
+            return;
+        };
+        self.chars.copy_within(at + 1.., at);
         if let Some(last) = self.chars.last_mut() {
             last.zeroize();
-            self.chars.pop();
         }
+        self.chars.pop();
+        self.cursor = at;
     }
 
     /// Wipes every character; the buffer is kept for reuse
     pub fn clear(&mut self) {
         let capacity = self.chars.capacity();
         self.chars.zeroize();
+        self.cursor = 0;
         debug_assert_eq!(self.chars.capacity(), capacity);
+    }
+
+    /// Moves the cursor one character left, if it can
+    pub fn left(&mut self) {
+        self.cursor = self.cursor.saturating_sub(1);
+    }
+
+    /// Moves the cursor one character right, if it can
+    pub fn right(&mut self) {
+        self.cursor = (self.cursor + 1).min(self.chars.len());
+    }
+
+    /// Moves the cursor to the start
+    pub fn home(&mut self) {
+        self.cursor = 0;
+    }
+
+    /// Moves the cursor to the end
+    pub fn end(&mut self) {
+        self.cursor = self.chars.len();
+    }
+
+    /// Position of the cursor: the number of characters before it
+    pub fn cursor(&self) -> usize {
+        self.cursor
+    }
+
+    pub fn is_multiline(&self) -> bool {
+        self.multiline
+    }
+
+    /// Characters the field holds at most
+    pub fn capacity(&self) -> usize {
+        self.chars.capacity()
     }
 
     pub fn len(&self) -> usize {
@@ -213,6 +285,7 @@ impl fmt::Debug for TextInput {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("TextInput")
             .field("len", &self.chars.len())
+            .field("cursor", &self.cursor)
             .finish_non_exhaustive()
     }
 }

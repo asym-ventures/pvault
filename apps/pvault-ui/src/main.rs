@@ -11,7 +11,9 @@ use std::process::ExitCode;
 
 use pvault_ui::app::App;
 use pvault_ui::config::USAGE;
-use pvault_ui::{harden_process, parse_args, terminal, Command, Launcher, Signals, UiError};
+use pvault_ui::{
+    harden_process, parse_args, terminal, Command, Launcher, Signals, SystemClipboard, UiError,
+};
 
 fn main() -> ExitCode {
     match run() {
@@ -39,6 +41,8 @@ fn run() -> Result<(), UiError> {
     // Before a daemon starts, so redirected output never receives a frame
     terminal::require_terminal()?;
     let launcher = Launcher::from_config(&config)?;
-    let mut app = App::new(Box::new(launcher), Some(config.vault_dir));
+    let clipboard = SystemClipboard::from_env();
+    let mut app =
+        App::new(Box::new(launcher), Some(config.vault_dir)).with_clipboard(Box::new(clipboard));
     terminal::run(&mut app, &mut signals)
 }

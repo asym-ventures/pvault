@@ -5,6 +5,8 @@ use std::fs::File;
 use std::io;
 use std::mem::MaybeUninit;
 use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
+use std::os::unix::process::CommandExt;
+use std::process::{self, Command};
 use std::time::Duration;
 
 const OFF: libc::c_ulong = 0;
@@ -90,6 +92,34 @@ pub(crate) fn poll_readable<const N: usize>(
 pub(crate) fn discard_input(fd: BorrowedFd<'_>) -> io::Result<()> {
     // SAFETY: `tcflush` only acts on the descriptor, which is borrowed for the call
     check(unsafe { libc::tcflush(fd.as_raw_fd(), libc::TCIFLUSH) })
+}
+
+/// Makes the process `command` starts get `SIGKILL` as soon as this one dies, by any signal
+/// including `SIGKILL`, so a clipboard helper never outlives the UI that started it. The child
+/// refuses to start if the death signal cannot be set, or if this process already died
+#[allow(unsafe_code)]
+pub(crate) fn die_with_parent(command: &mut Command) {
+    let parent = libc::pid_t::try_from(process::id()).unwrap_or(-1);
+    // SAFETY: the hook runs in the child between fork and exec, where only async-signal-safe
+    // work is allowed. It makes two plain system calls and allocates nothing: an error is
+    // built from errno or a kind, neither of which allocates
+    unsafe {
+        command.pre_exec(move || set_death_signal(parent));
+    }
+}
+
+/// `prctl(PR_SET_PDEATHSIG, SIGKILL)`, then a check that the parent is still `parent`: had it
+/// died before the call, the signal would never come
+#[allow(unsafe_code)]
+fn set_death_signal(parent: libc::pid_t) -> io::Result<()> {
+    let signal = libc::c_ulong::try_from(libc::SIGKILL).unwrap_or(OFF);
+    // SAFETY: `PR_SET_PDEATHSIG` reads only its integer arguments and touches no memory
+    check(unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, signal, OFF, OFF, OFF) })?;
+    // SAFETY: `getppid` takes no arguments, touches no memory and cannot fail
+    if unsafe { libc::getppid() } != parent {
+        return Err(io::ErrorKind::Other.into());
+    }
+    Ok(())
 }
 
 fn check(rc: libc::c_int) -> io::Result<()> {
