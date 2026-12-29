@@ -14,6 +14,67 @@
 
 ---
 
+## Architecture
+
+`pvault` enforces privilege separation between presentation (`pvault-ui`) and cryptography (`pvaultd`) at both the OS process boundary and the Cargo workspace level. For full crate dependencies, sequence flows, and ADR mappings, see [System Architecture](docs/architecture/system-architecture.md).
+
+### Process Isolation & Crate Boundaries
+
+```mermaid
+flowchart LR
+    subgraph UI_Proc["pvault-ui (Unprivileged Presentation Client)"]
+        UI["termion + unicode-width TUI\n& 15 s Clipboard Purge"]
+    end
+
+    subgraph IPC_Boundary["Local IPC (tmpfs)"]
+        SOCK["Unix Socket: /run/user/$UID/pvault/pvault.sock\nmode 0600 | flock | SO_PEERCRED | EOF kill-switch"]
+    end
+
+    subgraph Daemon_Proc["pvaultd (Headless Security Daemon)"]
+        LOOP["Single-Client Event Loop\n(poll + signalfd)"]
+        CORE["vault-core\n(5-state FSM & 300 s CLOCK_BOOTTIME watchdog)"]
+        CRYPTO["vault-crypto\n(Argon2id, XChaCha20-Poly1305, mlock/zeroize)"]
+        FMT["vault-format\n(73 B AEAD envelope & schema v1)"]
+        STOR["vault-storage\n(flock & atomic write-replace)"]
+
+        LOOP --> CORE
+        CORE --> CRYPTO
+        CORE --> FMT --> CRYPTO
+        CORE --> STOR
+    end
+
+    SHARED["Shared Boundary Crates\nvault-ipc + vault-platform"]
+
+    UI --> SHARED
+    UI -. "spawns (--peer-pid) & connects" .-> SOCK
+    SHARED <--> SOCK <--> LOOP
+    LOOP --> SHARED
+    CORE --> SHARED
+    STOR --> DISK[("vault.enc & vault.enc.bak\n(Removable Media)")]
+```
+
+### Session Lifecycle
+
+Unlocked state is governed by a fail-closed state machine (`vault-core`) with a 300-second `CLOCK_BOOTTIME` inactivity watchdog and immediate zeroization on lock, client disconnect (`EOF`), or termination signals.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Locked
+    Locked --> Authenticating: Authenticate (unlock / create_vault)
+    Authenticating --> ReadOnly: AuthSucceeded
+    Authenticating --> Locked: AuthFailed
+
+    ReadOnly --> Editing: Stage (create / update / delete)
+    Editing --> ReadOnly: Cancel
+    Editing --> Committing: Commit
+    Committing --> ReadOnly: CommitSucceeded / CommitFailed
+
+    Authenticating --> Locked: Lock (EOF / signal)
+    ReadOnly --> Locked: Lock (manual / 300s idle / EOF / signal)
+    Editing --> Locked: Lock (manual / 300s idle / EOF / signal)
+    Committing --> Locked: Lock (EOF / signal / drop)
+```
+
 ## Repository Structure
 
 ```text
